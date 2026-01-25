@@ -1,0 +1,37 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Spark checkpoints and temporary data
+BigDataProject/spark-data/checkpoints/
+BigDataProject/spark-data/*.parquet
+BigDataProject/spark-data/output/
+
+# Kafka logs
+BigDataProject/kafka-logs/
+
+# Environment
+.env
+.venv
+env/
+venv/
+*.env
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+
+# Temporary files
+*.tmp
+*.temp

@@ -1,0 +1,11 @@
+FROM apache/spark:3.5.5
+
+USER root
+
+# Install pip and vader
+RUN apt-get update && \
+    apt-get install -y python3-pip && \
+    pip3 install --no-cache-dir vaderSentiment
+
+# Switch back to the spark user for safety
+USER spark

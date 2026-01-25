@@ -1,0 +1,214 @@
+
+x-airflow-common:
+    &airflow-common
+    build:
+        context: .
+        dockerfile: Dockerfile.airflow
+    environment:
+        &airflow-common-env
+        AIRFLOW__CORE__EXECUTOR: LocalExecutor
+        AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+        AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'true'
+        AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+        AIRFLOW__API__AUTH_BACKENDS: 'airflow.api.auth.backend.basic_auth,airflow.api.auth.backend.session'
+        AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: 'true'
+        AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_SECRET_KEY}
+        AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY}
+    
+    user: "${AIRFLOW_UID:-50000}:0" 
+    depends_on:
+        &airflow-common-depends-on
+        postgres:
+            condition: service_healthy
+        
+
+services:
+    
+    mongodb:
+        image: mongo:latest
+        container_name: mongodb
+        environment:
+            MONGO_INITDB_ROOT_USERNAME: root
+            MONGO_INITDB_ROOT_PASSWORD: root
+        ports:
+            - "27019:27017"
+        volumes:
+            - mongodb-data:/data/db
+            - mongodb-config:/data/configdb
+        deploy:
+            resources:
+                limits:
+                    cpus: '0.5'
+                    memory: 512M
+                reservations:
+                    memory: 256M
+        restart: unless-stopped
+
+    spark-master:
+        build:
+            context: .
+            dockerfile: Dockerfile.spark
+        container_name: spark-master
+        hostname: spark-master
+        environment:
+            SPARK_NO_DAEMONIZE: true
+        command: /opt/spark/sbin/start-master.sh
+        ports:
+            - "8080:8080"
+            - "7077:7077"
+        volumes:
+            - ./spark-apps:/opt/spark-apps
+            - ./spark-data:/opt/spark-data
+            - ./spark-defaults.conf:/opt/spark/conf/spark-defaults.conf
+            - spark-ivy-cache:/home/spark/.ivy2
+        restart: unless-stopped
+
+    spark-worker:
+        build:
+            context: .
+            dockerfile: Dockerfile.spark
+        container_name: spark-worker
+        hostname: spark-worker
+        environment:
+            SPARK_NO_DAEMONIZE: true
+            SPARK_WORKER_CORES: 2
+            SPARK_WORKER_MEMORY: 2g
+        command: /opt/spark/sbin/start-worker.sh spark://spark-master:7077 --webui-port 8081
+        ports:
+            - "8081:8081"
+        depends_on:
+            - spark-master
+        volumes:
+            - ./spark-apps:/opt/spark-apps
+            - ./spark-data:/opt/spark-data
+            - ./spark-defaults.conf:/opt/spark/conf/spark-defaults.conf
+            - spark-ivy-cache:/home/spark/.ivy2
+        restart: unless-stopped
+
+    kafka:
+        image: confluentinc/cp-kafka:7.8.3
+        container_name: kafka
+        ports:
+            - "9092:9092"
+            - "29092:29092"
+        environment:
+            KAFKA_KRAFT_MODE: 'true'
+
+            CLUSTER_ID: 'MkU3OEVBNTcwNTJENDM2Qk'
+            KAFKA_NODE_ID: 1
+
+            KAFKA_PROCESS_ROLES: broker,controller
+            KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+            KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+
+            KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,EXTERNAL://0.0.0.0:29092
+            KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
+            KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+            KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+            KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+
+            KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+
+            KAFKA_LOG_DIRS: /var/lib/kafka/data
+            KAFKA_LOG_RETENTION_HOURS: 168
+        
+        volumes:
+            - ./kafka-logs:/var/lib/kafka/data
+
+        deploy:
+            resources:
+                limits:
+                    memory: 1G
+
+    kafka-ui:
+        image: provectuslabs/kafka-ui:latest
+        container_name: kafka-ui
+        ports:
+            - "8084:8080"
+        environment:
+            KAFKA_CLUSTERS_0_NAME: local
+            KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+        depends_on:
+            - kafka
+
+    postgres:
+        image: postgres:13
+        environment:
+            POSTGRES_USER: airflow
+            POSTGRES_PASSWORD: airflow
+            POSTGRES_DB: airflow
+        volumes:
+            - postgres-db-volume:/var/lib/postgresql/data
+        healthcheck:
+            test: ["CMD", "pg_isready", "-U", "airflow"]
+            interval: 10s
+            retries: 5
+            start_period: 5s
+        restart: always
+
+    airflow-webserver:
+        <<: *airflow-common
+        container_name: airflow-webserver
+        command: webserver
+        ports:
+            - "8085:8080"
+        healthcheck:
+            test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+            interval: 30s
+            timeout: 10s
+            retries: 5
+            start_period: 30s
+        restart: always
+        depends_on:
+            <<: *airflow-common-depends-on
+            airflow-init:
+                condition: service_completed_successfully
+
+    airflow-scheduler:
+        <<: *airflow-common
+        container_name: airflow-scheduler
+        command: scheduler
+        healthcheck:
+            test: ["CMD", "curl", "--fail", "http://localhost:8974/health"]
+            interval: 30s
+            timeout: 10s
+            retries: 5
+            start_period: 30s
+        restart: always
+        depends_on:
+            <<: *airflow-common-depends-on
+            airflow-init:
+                condition: service_completed_successfully
+        volumes:
+            - ./dags:/opt/airflow/dags
+            - ./data:/data
+            - ./scripts:/opt/airflow/scripts
+
+    airflow-init:
+        <<: *airflow-common
+        entrypoint: /bin/bash
+        command:
+            - -c
+            - |
+                mkdir -p /sources/logs /sources/dags /sources/plugins
+                chown -R "${AIRFLOW_UID}:0" /sources/{logs,dags,plugins}
+                exec /entrypoint airflow version
+        environment:
+            <<: *airflow-common-env
+            _AIRFLOW_DB_MIGRATE: 'true'
+            _AIRFLOW_WWW_USER_CREATE: 'true'
+            _AIRFLOW_WWW_USER_USERNAME: airflow
+            _AIRFLOW_WWW_USER_PASSWORD: airflow
+        user: "0:0"
+        volumes:
+            - .:/sources    
+
+
+volumes:
+    mongodb-data:
+        driver: local
+    mongodb-config:
+        driver: local
+    spark-ivy-cache:
+        driver: local
+    postgres-db-volume:
